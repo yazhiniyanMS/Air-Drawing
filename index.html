@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Air Drawing App</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #121212;
+            color: #ffffff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        #controls {
+            position: absolute;
+            top: 20px;
+            z-index: 10;
+            background: rgba(30, 30, 30, 0.75);
+            backdrop-filter: blur(10px);
+            padding: 15px 25px;
+            border-radius: 50px;
+            display: flex;
+            gap: 20px;
+            align-items: center;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+
+        .control-group {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        label {
+            font-size: 14px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            font-weight: 600;
+        }
+
+        input[type="color"] {
+            webkit-appearance: none;
+            border: none;
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            cursor: pointer;
+            background: none;
+        }
+
+        input[type="color"]::-webkit-color-swatch-wrapper {
+            padding: 0;
+        }
+
+        input[type="color"]::-webkit-color-swatch {
+            border: 2px solid #fff;
+            border-radius: 50%;
+        }
+
+        input[type="range"] {
+            cursor: pointer;
+            accent-color: #00ffcc;
+        }
+
+        #status {
+            font-weight: bold;
+            color: #00ffcc;
+            min-width: 80px;
+            text-align: center;
+        }
+
+        #canvas-container {
+            position: relative;
+            width: 100vw;
+            height: 100vw;
+            max-width: 800px;
+            max-height: 600px;
+            margin-top: 100px;
+            border-radius: 12px;
+            overflow: hidden;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.7);
+        }
+
+        /* Mirror the video and canvas so drawing feels intuitive */
+        video, #drawingCanvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            transform: scaleX(-1);
+        }
+
+        video {
+            opacity: 0.15; /* Keeps video subtle so the neon stands out */
+            object-fit: cover;
+            background-color: #000;
+        }
+
+        #drawingCanvas {
+            background: transparent;
+            z-index: 2;
+        }
+
+        .clear-btn {
+            background: #ff3366;
+            border: none;
+            color: white;
+            padding: 8px 16px;
+            border-radius: 20px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: 0.2s;
+        }
+
+        .clear-btn:hover {
+            background: #ff0044;
+            transform: scale(1.05);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="controls">
+        <div class="control-group">
+            <label for="colorPicker">Color:</label>
+            <input type="color" id="colorPicker" value="#00ffcc">
+        </div>
+        <div class="control-group">
+            <label for="brushSize">Size:</label>
+            <input type="range" id="brushSize" min="5" max="30" value="12">
+        </div>
+        <div class="control-group">
+            <label>State:</label>
+            <span id="status">Initializing...</span>
+        </div>
+        <button class="clear-btn" onclick="clearCanvas()">Clear All</button>
+    </div>
+
+    <div id="canvas-container">
+        <video id="webcam" autoplay playsinline></video>
+        <canvas id="drawingCanvas"></canvas>
+    </div>
+
+    <script>
+        const video = document.getElementById('webcam');
+        const canvas = document.getElementById('drawingCanvas');
+        const ctx = canvas.getContext('2d');
+        const statusText = document.getElementById('status');
+        const colorPicker = document.getElementById('colorPicker');
+        const brushSizeSlider = document.getElementById('brushSize');
+
+        let lastX = null;
+        let lastY = null;
+
+        // Resize canvas correctly based on container
+        function resizeCanvas() {
+            canvas.width = canvas.offsetWidth;
+            canvas.height = canvas.offsetHeight;
+            clearCanvas();
+        }
+        window.addEventListener('resize', resizeCanvas);
+        // Timeout to ensure dimensions are loaded
+        setTimeout(resizeCanvas, 500); 
+
+        function clearCanvas() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+        }
+
+        // Simple distance formula between two landmarks
+        function getDistance(pt1, pt2) {
+            return Math.hypot(pt1.x - pt2.x, pt1.y - pt2.y);
+        }
+
+        function onResults(results) {
+            // Default status if no hand is tracked
+            statusText.textContent = "No Hand";
+            statusText.style.color = "#888";
+
+            if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+                lastX = null;
+                lastY = null;
+                return;
+            }
+
+            const landmarks = results.multiHandLandmarks[0];
+
+            // 1. Extract crucial tracking points
+            const indexTip = landmarks[8];
+            const indexPip = landmarks[6];
+            const middleTip = landmarks[12];
+            const ringTip = landmarks[16];
+            const pinkyTip = landmarks[20];
+            const wrist = landmarks[0];
+
+            // Convert normalized coordinates to canvas scale
+            const currentX = indexTip.x * canvas.width;
+            const currentY = indexTip.y * canvas.height;
+
+            // 2. Gesture Logic Calculations
+            // Check if fingers are extended relative to the wrist distance scale
+            const handScale = getDistance(wrist, indexPip); 
+            
+            const isIndexExtended = indexTip.y < indexPip.y;
+            const isMiddleExtended = middleTip.y < landmarks[10].y;
+            const isRingExtended = ringTip.y < landmarks[14].y;
+            const isPinkyExtended = pinkyTip.y < landmarks[18].y;
+
+            // Determine State
+            let state = "Pause"; // Default fallback
+
+            if (isIndexExtended && !isMiddleExtended && !isRingExtended && !isPinkyExtended) {
+                state = "Draw";
+            } else if (isIndexExtended && isMiddleExtended && isRingExtended && isPinkyExtended) {
+                state = "Erase";
+            } else if (!isIndexExtended && !isMiddleExtended && !isRingExtended && !isPinkyExtended) {
+                state = "Pause";
+            }
+
+            // Update UI State Indicator
+            statusText.textContent = state;
+            if (state === "Draw") statusText.style.color = "#00ffcc";
+            if (state === "Erase") statusText.style.color = "#ff3366";
+            if (state === "Pause") statusText.style.color = "#ffcc00";
+
+            // 3. Perform Drawing Actions
+            if (state === "Draw") {
+                if (lastX !== null && lastY !== null) {
+                    ctx.beginPath();
+                    ctx.moveTo(lastX, lastY);
+                    ctx.lineTo(currentX, currentY);
+                    
+                    // Setup Neon Glow Style
+                    ctx.strokeStyle = colorPicker.value;
+                    ctx.lineWidth = brushSizeSlider.value;
+                    ctx.lineCap = 'round';
+                    ctx.lineJoin = 'round';
+                    
+                    // Glow effect layers
+                    ctx.shadowBlur = brushSizeSlider.value * 1.5;
+                    ctx.shadowColor = colorPicker.value;
+                    
+                    ctx.stroke();
+                }
+                lastX = currentX;
+                lastY = currentY;
+            } 
+            else if (state === "Erase") {
+                // Large circular eraser centered on the index finger tip
+                ctx.save();
+                ctx.globalCompositeOperation = 'destination-out';
+                ctx.beginPath();
+                ctx.arc(currentX, currentY, brushSizeSlider.value * 2.5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+                
+                // Keep trail detached while erasing
+                lastX = null;
+                lastY = null;
+            } 
+            else { // Pause state
+                lastX = null;
+                lastY = null;
+            }
+        }
+
+        // Initialize MediaPipe Hands pipeline
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+
+        hands.onResults(onResults);
+
+        // Setup webcam stream using MediaPipe CameraUtils
+        const camera = new Camera(video, {
+            onFrame: async () => {
+                await hands.send({ image: video });
+            },
+            width: 800,
+            height: 600
+        });
+
+        camera.start().then(() => {
+            statusText.textContent = "Ready";
+            statusText.style.color = "#00ffcc";
+        }).catch(err => {
+            statusText.textContent = "Error";
+            statusText.style.color = "#ff3366";
+            console.error("Camera failed to start: ", err);
+        });
+    </script>
+</body>
+</html>
